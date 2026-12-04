@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CAD Optical Slicer & GRIN Diffraction Workbench v3</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js & OrbitControls -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <!-- occt-import-js para leer .STEP / .IGES en el navegador -->
+  <script src="https://cdn.jsdelivr.net/npm/occt-import-js@0.0.22/dist/occt-import-js.js"></script>
+  <!-- Math.js para evaluar ecuaciones personalizadas -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/11.8.0/math.min.js"></script>
+  <link rel="stylesheet" href="css/estilos.css" />
+</head>
+<body class="flex flex-col h-screen w-screen select-none">
+
+  <!-- TOP TOOLBAR -->
+  <header class="px-4 py-2 bg-gray-900 border-b border-gray-800 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
+    <div class="flex items-center gap-2">
+      <div class="w-3 h-3 rounded-full bg-sky-400 animate-pulse"></div>
+      <h1 class="font-bold text-sm tracking-wide text-sky-400">OPTICAL CAD SLICER <span class="text-gray-400 font-normal">| GRIN & Rayleigh-Sommerfeld</span></h1>
+    </div>
+
+    <!-- Geometría & CAD -->
+    <div class="flex items-center gap-2 bg-gray-800/70 px-2.5 py-1 rounded-lg border border-gray-700 text-xs">
+      <label class="text-gray-400">Modelo:</label>
+      <select id="presetSelect" class="bg-gray-900 text-gray-200 border border-gray-700 rounded px-2 py-1 focus:outline-none">
+        <option value="windshield">Parabrisas Curvo (Tipo Miata)</option>
+        <option value="sphere">Esfera Dieléctrica</option>
+        <option value="torus">Toro Óptico</option>
+        <option value="cup">Taza / Vasija Curva</option>
+        <option value="equation">Ecuación z = f(x,y)</option>
+      </select>
+      <label class="cursor-pointer bg-sky-600 hover:bg-sky-500 text-white px-2.5 py-1 rounded font-medium transition">
+        Subir .STEP / .STL
+        <input type="file" id="cadFileInput" accept=".step,.stp,.iges,.igs,.stl" class="hidden" />
+      </label>
+    </div>
+
+    <!-- Modo de Corte, Ejes y Capas -->
+    <div class="flex items-center gap-2 bg-gray-800/70 px-2.5 py-1 rounded-lg border border-gray-700 text-xs">
+      <label class="text-gray-400">Capas:</label>
+      <select id="sliceModeSelect" class="bg-gray-900 text-emerald-300 border border-gray-700 rounded px-1.5 py-0.5 focus:outline-none font-medium" title="Conformal mantiene las envolventes originales de v1; Planar rebana en X, Y o Z">
+        <option value="conformal">Conformal (Original v1)</option>
+        <option value="planar">Corte Planar (X/Y/Z)</option>
+      </select>
+
+      <span class="text-gray-400">Eje:</span>
+      <div class="inline-flex rounded overflow-hidden border border-gray-700" id="axisSelector">
+        <button data-axis="x" class="axis-btn px-2 py-0.5 bg-gray-900 text-gray-400 hover:text-white">X</button>
+        <button data-axis="y" class="axis-btn px-2 py-0.5 bg-gray-900 text-gray-400 hover:text-white">Y</button>
+        <button data-axis="z" class="axis-btn px-2 py-0.5 bg-sky-600 text-white font-bold">Z</button>
+      </div>
+
+      <label class="text-gray-400 ml-1">N:</label>
+      <input type="number" id="numLayersInput" min="2" max="24" value="6" class="w-11 bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-center text-sky-300 font-mono" />
+      <button id="exportArcsBtn" class="ml-1 bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-0.5 rounded font-medium transition" title="Descargar arcos calculados de cada capa en JSON">
+        Exportar Arcos
+      </button>
+    </div>
+
+    <!-- Control Temporal t & Longitud de onda normalizada -->
+    <div class="flex items-center gap-2 bg-gray-800/70 px-2.5 py-1 rounded-lg border border-gray-700 text-xs">
+      <span id="wavelengthColorDot" class="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block"></span>
+      <label class="text-gray-400" title="Longitud de onda normalizada">λ̃:</label>
+      <input type="range" id="lambdaSlider" min="0.06" max="0.60" step="0.01" value="0.22" class="w-20" />
+      <span id="lambdaVal" class="font-mono text-sky-300 w-9">0.22</span>
+
+      <button id="playTimeBtn" class="ml-1 bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-0.5 rounded font-medium">
+        ▶ t
+      </button>
+      <input type="range" id="timeSlider" min="0" max="6.283" step="0.05" value="0" class="w-20" />
+      <span id="timeVal" class="font-mono text-indigo-300 w-9">0.00</span>
+    </div>
+  </header>
+
+  <!-- EQUATION BAR (Visible solo si preset == equation) -->
+  <div id="equationBar" class="hidden bg-gray-900/95 border-b border-gray-800 px-4 py-1.5 flex items-center gap-3 text-xs z-10">
+    <span class="text-sky-400 font-semibold">Ecuación Superficie z(x,y):</span>
+    <input type="text" id="eqInput" value="0.35 * sin(2.5 * x) * cos(2.5 * y)" class="bg-gray-950 border border-gray-700 rounded px-2 py-1 font-mono text-emerald-300 w-80" />
+    <span class="text-gray-400">Espesor sólido Δz:</span>
+    <input type="number" id="eqThick" value="0.35" step="0.05" min="0.05" max="1.5" class="w-16 bg-gray-950 border border-gray-700 rounded px-1.5 py-1 font-mono" />
+    <button id="applyEqBtn" class="bg-sky-600 hover:bg-sky-500 text-white px-3 py-1 rounded font-medium">Generar Sólido</button>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <div class="flex flex-1 overflow-hidden relative">
+
+    <!-- LEFT SIDEBAR: CAPAS, GRIN, POLARIZACIÓN & PLANO EMISOR -->
+    <aside class="w-80 panel-glass border-r flex flex-col overflow-y-auto z-10 shrink-0">
+      
+      <!-- Plano de Incidencia Multi-Punto -->
+      <div class="p-3 border-b border-gray-800">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-sky-400">Plano de Incidencia & Rayos</h2>
+          <span class="text-[10px] text-gray-400 font-mono">GRIN RK4</span>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-xs mb-2">
+          <div>
+            <label class="text-gray-400 block text-[11px]">Puntos Rejilla (N×N)</label>
+            <input type="range" id="rayGridSlider" min="1" max="7" value="4" class="w-full" />
+            <div class="text-right font-mono text-[10px] text-sky-300"><span id="rayGridVal">4×4 (16 rayos)</span></div>
+          </div>
+          <div>
+            <label class="text-gray-400 block text-[11px]">Apertura Emisor</label>
+            <input type="range" id="emitterSizeSlider" min="0.2" max="1.6" step="0.05" value="0.85" class="w-full" />
+            <div class="text-right font-mono text-[10px] text-sky-300"><span id="emitterSizeVal">0.85</span></div>
+          </div>
+        </div>
+
+        <div class="space-y-1.5 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="text-gray-400 text-[11px]">Rotación Pitch (θx):</span>
+            <input type="range" id="rotXSlider" min="-75" max="75" value="18" class="w-36" />
+            <span id="rotXVal" class="font-mono text-[11px] text-amber-300 w-9 text-right">18°</span>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-gray-400 text-[11px]">Rotación Yaw (θy):</span>
+            <input type="range" id="rotYSlider" min="-75" max="75" value="-12" class="w-36" />
+            <span id="rotYVal" class="font-mono text-[11px] text-amber-300 w-9 text-right">-12°</span>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-gray-400 text-[11px]">Distancia Plano:</span>
+            <input type="range" id="emitterDistSlider" min="1.1" max="2.6" step="0.05" value="1.65" class="w-36" />
+            <span id="emitterDistVal" class="font-mono text-[11px] text-gray-300 w-9 text-right">1.65</span>
+          </div>
+          <div class="flex items-center justify-between pt-1 border-t border-gray-800/80">
+            <span class="text-gray-400 text-[11px]">Polarización Emisor:</span>
+            <select id="emitterPolSelect" class="bg-gray-950 border border-gray-700 rounded px-1.5 py-0.5 text-[11px] text-sky-300">
+              <option value="diag">Lineal 45° (Diagonal)</option>
+              <option value="horiz">Lineal 0° (Horizontal)</option>
+              <option value="vert">Lineal 90° (Vertical)</option>
+              <option value="rcp">Circular Dextrógira (RCP)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Configuración de Capas Individuales -->
+      <div class="p-3 flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">Capas Sólidas & Polarización</h2>
+          <button id="explodeBtn" class="text-[10px] bg-gray-800 hover:bg-gray-700 border border-gray-600 px-2 py-0.5 rounded text-gray-200">
+            Separar Capas: OFF
+          </button>
+        </div>
+
+        <!-- Selector de Capa Activa -->
+        <div class="mb-2">
+          <label class="text-[11px] text-gray-400 block mb-1">Seleccionar Capa para Editar / Inspeccionar:</label>
+          <select id="activeLayerSelect" class="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1.5 text-xs text-white font-medium"></select>
+        </div>
+
+        <!-- Propiedades de la Capa Seleccionada -->
+        <div id="layerInspector" class="bg-gray-900/90 border border-gray-800 rounded-lg p-2.5 space-y-2.5 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="text-gray-400">Color & Opacidad:</span>
+            <div class="flex items-center gap-2">
+              <input type="color" id="layerColorInput" class="w-6 h-5 bg-transparent border-0 cursor-pointer" />
+              <input type="range" id="layerOpacityInput" min="0.1" max="0.95" step="0.05" value="0.42" class="w-24" />
+            </div>
+          </div>
+
+          <!-- Índice de refracción n(r) -->
+          <div class="border-t border-gray-800 pt-2">
+            <div class="flex justify-between items-center mb-1">
+              <span class="text-sky-300 font-semibold">Índice n(r) & Gradiente ∇n</span>
+              <span id="layerNVal" class="font-mono text-sky-300">1.52</span>
+            </div>
+            <input type="range" id="layerNInput" min="1.05" max="2.40" step="0.01" value="1.52" class="w-full mb-1.5" />
+            
+            <label class="text-[11px] text-gray-400 block mb-1">Perfil GRIN en la capa:</label>
+            <select id="layerGrinType" class="w-full bg-gray-950 border border-gray-700 rounded px-2 py-1 text-[11px]">
+              <option value="radial">Radial Parabólico n₀(1 - α·r²)</option>
+              <option value="linearX">Gradiente Lineal ∂n/∂x</option>
+              <option value="linearY">Gradiente Lineal ∂n/∂y</option>
+              <option value="linearZ">Gradiente Lineal ∂n/∂z</option>
+              <option value="uniform">Homogéneo (∇n = 0)</option>
+            </select>
+
+            <div class="flex items-center justify-between mt-1.5">
+              <span class="text-gray-400 text-[11px]">Fuerza Gradiente (α):</span>
+              <input type="range" id="layerAlphaInput" min="-0.45" max="0.45" step="0.01" value="0.18" class="w-28" />
+              <span id="layerAlphaVal" class="font-mono text-[11px] text-emerald-300 w-9 text-right">0.18</span>
+            </div>
+          </div>
+
+          <!-- Polarización por Capa -->
+          <div class="border-t border-gray-800 pt-2">
+            <span class="text-purple-300 font-semibold block mb-1">Polarización de Capa (Jones)</span>
+            <select id="layerPolType" class="w-full bg-gray-950 border border-gray-700 rounded px-2 py-1 text-[11px] mb-1.5">
+              <option value="retarder">Retardador Birrefringente (ψ, δ)</option>
+              <option value="linear">Polarizador Lineal (Ángulo ψ)</option>
+              <option value="circularR">Polarizador Circular Dextrógira (RCP)</option>
+              <option value="circularL">Polarizador Circular Levógira (LCP)</option>
+              <option value="elliptical">Polarizador Elíptico (ψ, δ)</option>
+              <option value="arbitrary">Matriz Arbitraria (ψ, δ, Ratio)</option>
+            </select>
+
+            <div id="polControlsContainer" class="space-y-1.5">
+              <div id="polAngleRow" class="flex items-center justify-between">
+                <span class="text-gray-400 text-[11px]">Eje / Ángulo (ψ):</span>
+                <input type="range" id="polAngleInput" min="0" max="180" value="0" class="w-28" />
+                <span id="polAngleVal" class="font-mono text-[11px] text-purple-300 w-9 text-right">0°</span>
+              </div>
+              <div id="polPhaseRow" class="flex items-center justify-between">
+                <span class="text-gray-400 text-[11px]">Retardancia / Fase (δ):</span>
+                <input type="range" id="polPhaseInput" min="0" max="360" value="45" class="w-28" />
+                <span id="polPhaseVal" class="font-mono text-[11px] text-purple-300 w-9 text-right">45°</span>
+              </div>
+              <div id="polRatioRow" class="flex items-center justify-between">
+                <span class="text-gray-400 text-[11px]">Atenuación Eje Ortogonal:</span>
+                <input type="range" id="polRatioInput" min="0" max="1" step="0.05" value="1" class="w-28" />
+                <span id="polRatioVal" class="font-mono text-[11px] text-purple-300 w-9 text-right">1.00</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mini Lista Resumen de Capas -->
+        <div id="layersListBadges" class="mt-2.5 flex flex-wrap gap-1"></div>
+      </div>
+    </aside>
+
+    <!-- CENTER 3D VIEWPORT -->
+    <main class="flex-1 relative bg-gray-950" id="viewportContainer">
+      <div id="loadingOverlay" class="hidden absolute inset-0 bg-gray-950/80 z-30 flex flex-col items-center justify-center">
+        <div class="w-10 h-10 border-4 border-sky-500 border-t-transparent rounded-full animate-spin mb-2"></div>
+        <p class="text-sm text-sky-300 font-medium" id="loadingText">Procesando geometría CAD y arcos...</p>
+      </div>
+
+      <!-- HUD Superior Izquierdo en Canvas -->
+      <div class="absolute top-3 left-3 pointer-events-none bg-gray-900/75 border border-gray-800 rounded px-3 py-2 text-[11px] space-y-1 backdrop-blur-sm">
+        <div class="text-gray-300 font-semibold">Ecuación de Rayo GRIN: <span class="font-mono text-sky-400">Dₛ(n(r)Dₛr) = ∇n(r)</span></div>
+        <div class="text-gray-400">Arcos detectados en corte actual: <span id="hudArcCount" class="text-emerald-400 font-mono font-bold">0</span></div>
+        <div class="text-gray-400">Camino Óptico Medio S: <span id="hudOpticalPath" class="text-amber-300 font-mono font-bold">0.000</span></div>
+      </div>
+
+      <!-- Leyenda Inferior Canvas -->
+      <div class="absolute bottom-3 left-3 pointer-events-none flex items-center gap-4 bg-gray-900/75 border border-gray-800 rounded px-3 py-1.5 text-[11px] text-gray-300">
+        <span class="flex items-center gap-1.5"><span class="w-3 h-0.5 bg-amber-400 inline-block"></span> Trayectoria r(s)</span>
+        <span class="flex items-center gap-1.5"><span class="w-3 h-0.5 bg-emerald-400 inline-block"></span> Contornos de Arcos</span>
+        <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-sky-400/50 border border-sky-400 inline-block"></span> Plano Emisor</span>
+      </div>
+    </main>
+
+    <!-- RIGHT ANALYTICS PANEL -->
+    <aside class="w-96 panel-glass border-l flex flex-col overflow-y-auto z-10 shrink-0 p-3 pb-8 space-y-3">
+      
+      <!-- 1. Mapa de Calor Difracción Rayleigh-Sommerfeld (Doble Región / Interfaz) -->
+      <div class="bg-gray-900/90 border border-gray-800 rounded-lg p-2.5">
+        <div class="flex items-center justify-between gap-1 mb-1.5">
+          <h3 class="text-xs font-bold text-sky-400 uppercase tracking-wide">Difracción U(x,y,z,t)</h3>
+          <select id="diffractionScope" class="bg-gray-950 border border-gray-700 rounded px-1.5 py-0.5 text-[10px] text-gray-200">
+            <option value="dual">Doble Interfaz (Entrada + Salida)</option>
+            <option value="entry">Región 1: Interfaz Entrada</option>
+            <option value="layer">Capa Activa (Corte Transversal)</option>
+          </select>
+        </div>
+        <p class="text-[10px] text-gray-400 font-mono mb-1.5">U = (U₀ * K) · e^(-iωt), K = (1/2π)(ik₀/R² - 1/R³)e^(ik₀R)</p>
+        
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <div class="text-[10px] text-center text-gray-300 mb-1">Intensidad |U|² (Calor)</div>
+            <canvas id="heatmapIntensity" width="160" height="160" class="plot-canvas aspect-square"></canvas>
+          </div>
+          <div>
+            <div class="text-[10px] text-center text-gray-300 mb-1">Onda Re{U(t)}</div>
+            <canvas id="heatmapReal" width="160" height="160" class="plot-canvas aspect-square"></canvas>
+          </div>
+        </div>
+        <div class="flex justify-between items-center mt-1.5 text-[10px] text-gray-400">
+          <span>0.0</span>
+          <div class="h-2 flex-1 mx-2 rounded escala-intensidad"></div>
+          <span id="maxIntensityLabel">Max |U|²</span>
+        </div>
+        <div id="regionHintText" class="text-[10px] text-sky-300/80 mt-1 text-center">
+          Integrando trayectorias de doble cruce (pared anterior + posterior)
+        </div>
+      </div>
+
+      <!-- 2. Gráfica de r(s) y Camino Óptico S(s) -->
+      <div class="bg-gray-900/90 border border-gray-800 rounded-lg p-2.5">
+        <div class="flex items-center justify-between mb-1">
+          <h3 class="text-xs font-bold text-amber-400 uppercase tracking-wide">Trayectoria r(s) y Eikonal S(s)</h3>
+          <span class="text-[10px] text-gray-400 font-mono">Rayo Central</span>
+        </div>
+        <canvas id="rayChartCanvas" width="340" height="135" class="plot-canvas"></canvas>
+        <div class="flex justify-center gap-3 mt-1 text-[10px]">
+          <span class="text-rose-400">● x(s)</span>
+          <span class="text-emerald-400">● y(s)</span>
+          <span class="text-sky-400">● z(s)</span>
+          <span class="text-amber-300 font-bold">━ S(s) = ∫n ds</span>
+        </div>
+      </div>
+
+      <!-- 3. Estado de Polarización de la Capa (Texto debajo de la gráfica) -->
+      <div class="bg-gray-900/90 border border-gray-800 rounded-lg p-3 mb-4">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="text-xs font-bold text-purple-400 uppercase tracking-wide">Elipse de Polarización</h3>
+          <span id="polStateLabel" class="text-[10px] font-mono text-purple-300">RETARDER (0°)</span>
+        </div>
+
+        <div class="flex justify-center">
+          <canvas id="polCanvas" width="130" height="130" class="plot-canvas !w-32 !h-32"></canvas>
+        </div>
+
+        <div class="mt-2.5 pt-2 border-t border-gray-800 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono text-gray-300">
+          <div class="truncate">Ex: <span id="jonesEx" class="text-sky-300">0.71 + 0.00i</span></div>
+          <div class="truncate">Ey: <span id="jonesEy" class="text-emerald-300">0.71 + 0.00i</span></div>
+          <div>Giro: <span id="polHandedness" class="text-purple-300">Lineal</span></div>
+          <div>Transmisión: <span id="polTransVal" class="text-amber-300 font-bold">100%</span></div>
+        </div>
+      </div>
+
+    </aside>
+  </div>
+
+<script src="js/estado.js"></script>
+<script src="js/escena.js"></script>
+<script src="js/geometria.js"></script>
+<script src="js/rayos.js"></script>
+<script src="js/polarizacion.js"></script>
+<script src="js/difraccion.js"></script>
+<script src="js/interfaz.js"></script>
+<script src="js/inicio.js"></script>
+</body>
+</html>
